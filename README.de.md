@@ -74,6 +74,26 @@ Nachricht, wenn die Verbindung länger weg ist") — so entscheidest du selbst, 
 
 ## Changelog
 
+### 1.3.10 — eine ausgeschaltete Lampe springt nicht mehr an
+
+**Behoben:**
+
+* **„Aus" konnte nach Millisekunden wieder überschrieben werden.** Zigbee2MQTT
+  veröffentlicht nach jedem Befehl einen optimistischen Zustand — und mit
+  `cache_state: true` enthält diese Nachricht den **kompletten** zwischengespeicherten
+  Zustand, also auch `state: "ON"`, selbst wenn der Befehl nur eine Farbe geändert hat.
+  Bei einer Farbwechsel-Schleife, die alle paar Sekunden schreibt, kam so ein Echo
+  regelmäßig 50–200 ms nach dem „aus" an und wurde als Gerätemeldung gewertet.
+  Automationen, die auf „Lampe an" reagieren (z. B. „Farbwechsel starten"), starteten
+  die Schleife erneut — die Lampe blieb dadurch an. Ausschalten in der
+  Zigbee2MQTT-Oberfläche funktionierte, was es wie ein Geräteproblem aussehen ließ.
+  Befehle werden jetzt für ein kurzes Zeitfenster gemerkt (`OPTIMISTIC_GRACE`, 2 s): Ein
+  eintreffender `state`, der dem gerade gesendeten Befehl widerspricht, wird ignoriert;
+  Helligkeit, Farbe und alles andere werden weiterhin übernommen. Ein Gerät, das wirklich
+  nicht geschaltet hat, wird durch seine nächste Meldung korrigiert.
+* Gilt für Lampen, Schalter, Abdeckungen und Schlösser gleichermaßen, da alle ihre
+  Befehle über denselben Weg senden.
+
 ### 1.3.9 — Sirene zeigt „an" auch beim Blinken
 
 **Geändert:**

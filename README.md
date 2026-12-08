@@ -74,6 +74,25 @@ been down for a while”) — so you decide what happens.
 
 ## Changelog
 
+### 1.3.10 — a light that was switched off no longer flips back on
+
+**Fixed:**
+
+* **“Off” could be undone within milliseconds.** Zigbee2MQTT publishes an optimistic
+  state right after every command and, with `cache_state: true`, that message carries
+  the *whole* cached state — including `state: "ON"` even when the command only changed
+  a colour. With a colour loop writing every few seconds, such an echo regularly arrived
+  50–200 ms after “off” and was taken as a device report. Automations that react to
+  “light on” (e.g. “start the colour loop”) then started it again, so the light could
+  never stay off. Switching it off in the Zigbee2MQTT frontend worked, which made it look
+  like a device problem.
+  Commands are now remembered for a short grace window (`OPTIMISTIC_GRACE`, 2 s): an
+  incoming `state` that contradicts the command just sent is ignored, while brightness,
+  colour and everything else is still applied. A device that really did not switch is
+  corrected by its next report.
+* Applies to lights, switches, covers and locks alike, since they all send their
+  commands through the same path.
+
 ### 1.3.9 — siren shows "on" while flashing too
 
 **Changed:**
