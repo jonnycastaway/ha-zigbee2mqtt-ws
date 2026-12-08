@@ -139,6 +139,9 @@ class Z2MEntity(Entity):
 
         if optimistic:
             coordinator.device_states.setdefault(friendly_name, {}).update(optimistic)
+            # Protect the value we just set from Zigbee2MQTT's own optimistic
+            # echo (and from the echo of an older command still in flight).
+            coordinator.register_command(friendly_name, optimistic)
             self.async_write_ha_state()
 
         await coordinator.client.set_state(friendly_name, payload)

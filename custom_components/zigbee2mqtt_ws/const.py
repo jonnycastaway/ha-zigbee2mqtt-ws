@@ -16,6 +16,14 @@ DEFAULT_BASE_TOPIC = "zigbee2mqtt"
 DATA_CLIENT = "client"
 DATA_COORDINATOR = "coordinator"
 
+# A command's optimistic state must not be undone by the echo Zigbee2MQTT
+# publishes for that same command (or for an older one still in flight).
+# Incoming `state` values that contradict the last command are ignored for this
+# many seconds, unless they confirm it. Z2M answers within one Zigbee round
+# trip (typically 50-200 ms), so two seconds is generous without hiding a
+# device that really failed to switch for long.
+OPTIMISTIC_GRACE = 2.0
+
 # Z2M expose feature types
 FEATURE_BINARY = "binary"
 FEATURE_NUMERIC = "numeric"

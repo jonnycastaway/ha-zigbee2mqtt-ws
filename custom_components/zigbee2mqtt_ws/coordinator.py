@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from typing import Any
 
 from homeassistant.components import persistent_notification
@@ -11,7 +12,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 
-from .const import DOMAIN
+from .const import DOMAIN, OPTIMISTIC_GRACE
 from .websocket_client import Z2MWebSocketClient
 
 _LOGGER = logging.getLogger(__name__)
@@ -57,6 +58,8 @@ class Z2MCoordinator:
         self.entry = entry
 
         self.device_states: dict[str, dict[str, Any]] = {}
+        # friendly_name -> (monotonic send time, expected state) of the last command
+        self.pending_commands: dict[str, tuple[float, str]] = {}
         self.device_availability: dict[str, str] = {}
         self.devices: list[dict[str, Any]] = []
         self.device_map: dict[str, dict[str, Any]] = {}
@@ -256,15 +259,22 @@ class Z2MCoordinator:
     def _handle_device_state(self, friendly_name: str, payload: Any) -> None:
         """Merge an incoming device state payload and notify the entities.
 
-        Every message Z2M sends is authoritative. Older versions tried to
-        filter out "echoes" of our own commands, but that filter only looked
-        at the ``state`` key. HA always sends ``{"state": "ON"}`` together with
-        a brightness/color change, so the confirmation from Z2M looked like an
-        "old" state and the dispatch was dropped - the entity then kept the
-        previous brightness until the next reconnect. Never drop a dispatch:
-        merge, and only skip the write when nothing actually changed.
+        Every message Z2M sends is authoritative - with one exception: a ``state``
+        that contradicts the command we sent a moment ago is an echo, not a device
+        report (see :meth:`_filter_optimistic_echo`). Older versions tried to filter
+        echoes more broadly, but that filter only looked at the ``state`` key. HA
+        always sends ``{"state": "ON"}`` together with a brightness/color change, so
+        the confirmation from Z2M looked like an "old" state and the dispatch was
+        dropped - the entity then kept the previous brightness until the next
+        reconnect. Never drop a dispatch: merge, and only skip the write when nothing
+        actually changed.
         """
         if not isinstance(payload, dict):
+            return
+
+        payload = self._filter_optimistic_echo(friendly_name, payload)
+
+        if not payload:
             return
 
         current = self.device_states.setdefault(friendly_name, {})
@@ -279,6 +289,51 @@ class Z2MCoordinator:
             f"{SIGNAL_DEVICE_STATE_UPDATED}_{friendly_name}",
             current,
         )
+
+    def register_command(self, friendly_name: str, optimistic: dict[str, Any]) -> None:
+        """Remember the ``state`` we just sent to a device.
+
+        See :meth:`_filter_optimistic_echo` for why this is needed.
+        """
+        state = optimistic.get("state")
+        if state is None:
+            return
+        self.pending_commands[friendly_name] = (time.monotonic(), str(state).upper())
+
+    def _filter_optimistic_echo(self, friendly_name: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Drop a ``state`` that contradicts the command we just sent.
+
+        Zigbee2MQTT publishes an optimistic state right after every ``/set`` and,
+        with ``cache_state: true``, that message carries the *whole* cached state -
+        including ``state: ON`` even when the command only changed a colour. A slow
+        round trip can also deliver the echo of an older command after a newer one
+        has already left. Both arrive within ``OPTIMISTIC_GRACE`` and must not undo
+        what the user just did (otherwise a light that was switched off flips back
+        on, and automations react to that phantom "on").
+
+        Everything else in the payload (brightness, colour, ...) is kept, and once
+        the grace window is over every message is accepted again - a device that
+        really did not switch is corrected by its next report.
+        """
+        pending = self.pending_commands.get(friendly_name)
+        if pending is None:
+            return payload
+
+        sent_at, expected_state = pending
+        if time.monotonic() - sent_at > OPTIMISTIC_GRACE:
+            self.pending_commands.pop(friendly_name, None)
+            return payload
+
+        if "state" not in payload:
+            return payload
+
+        if str(payload["state"]).upper() == expected_state:
+            # The device confirmed the command - protection no longer needed.
+            self.pending_commands.pop(friendly_name, None)
+            return payload
+
+        # Contradicting state inside the grace window: keep the rest of the message.
+        return {key: value for key, value in payload.items() if key != "state"}
 
     # ── Accessors used by entity classes ──────────────────────────────────────
 
